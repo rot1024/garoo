@@ -13,7 +13,7 @@ Runs on [Cloudflare Workers](https://workers.cloudflare.com/). The Worker lives 
 - **Receiver**: Discord
   - A cron trigger polls the channel every minute (a single-flight lock in D1 prevents overlapping runs)
   - `POST /webhook` accepts `{ "content": "<url> <category> <tags...>" }` for manual/other integrations
-- **Provider**: Twitter / X (via [twitterapi.io](https://twitterapi.io/) — fetches text, author, photos, and the highest-bitrate mp4 for videos)
+- **Provider**: Twitter / X (fetches text, author, photos, and the highest-bitrate mp4 for videos)
 - **Stores** (a post is saved to every configured store):
   - **D1** — post metadata (`pictures` table)
   - **Dropbox** — media files (per-author / per-category folders)
@@ -182,7 +182,7 @@ npx wrangler d1 create garoo          # set the database_id in wrangler.toml
 npx wrangler r2 bucket create garoo
 
 # Configure secrets
-npx wrangler secret put TWITTERAPI_IO_KEY
+npx wrangler secret put TWITTERAPI_IO_KEY          # legacy X lookup only
 npx wrangler secret put DISCORD_BOT_TOKEN
 npx wrangler secret put DISCORD_CHANNEL_ID
 npx wrangler secret put DISCORD_USER_ID            # optional: @-mention on errors
@@ -198,6 +198,13 @@ npx wrangler secret put ACCESS_AUD                 # (see Auth)
 
 npm run deploy                                     # builds web/ first via [build]
 ```
+
+TwitterAPI.io retired its lookup service on 2026-12-19. To resume saving
+X links, set the Worker variable `X_POST_PROVIDER=blipbird` and run
+`npx wrangler secret put BLIPBIRD_API_KEY`. Each lookup requests one
+post and can incur a charge. The old key is ignored in this mode. Clear
+the selector to revert routing. Stored posts keep the `twitter` provider
+identifier, so gallery links and media paths do not change.
 
 After the first setup, pushes to `main` are built and deployed by the Cloudflare
 Git integration (Workers Builds). Settings of the `garoo` Worker

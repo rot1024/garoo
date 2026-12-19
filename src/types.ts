@@ -51,6 +51,8 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string; // e.g. "myteam.cloudflareaccess.com"
   ACCESS_AUD?: string; // the Access application's AUD tag
   TWITTERAPI_IO_KEY?: string;
+  X_POST_PROVIDER?: string;
+  BLIPBIRD_API_KEY?: string;
   // Kept for the archived browser-based provider (providers/x_browser.ts),
   // which may be revived later. Not used by the active twitterapi.io provider.
   BROWSER?: Fetcher;

@@ -514,7 +514,7 @@ async function processOneSeed(
 
 async function getPostForSeed(seed: Seed, env: Env): Promise<Post> {
   if (seed.provider === "twitter") {
-    return x.getPost(env.TWITTERAPI_IO_KEY ?? "", seed.url);
+    return x.getPost(env, seed.url);
   }
   throw new Error(`Unknown provider: ${seed.provider}`);
 }

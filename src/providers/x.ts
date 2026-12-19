@@ -1,6 +1,6 @@
-import type { Post, Author, Media } from "../types";
+import type { Env, Post, Author, Media } from "../types";
 
-const API_BASE = "https://api.twitterapi.io";
+type PostConfig = Pick<Env, "X_POST_PROVIDER" | "TWITTERAPI_IO_KEY" | "BLIPBIRD_API_KEY">;
 
 interface TwitterApiResponse {
   tweets?: Tweet[];
@@ -61,11 +61,15 @@ export function parsePostUrl(
 }
 
 /**
- * Fetch a post from Twitter/X via twitterapi.io
+ * Fetch a post from Twitter/X using the configured lookup service
  */
-export async function getPost(apiKey: string, postUrl: string): Promise<Post> {
+export async function getPost(env: PostConfig, postUrl: string): Promise<Post> {
+  const blipbird = env.X_POST_PROVIDER === "blipbird";
+  const host = blipbird ? "api.blipbird.com" : "api.twitterapi.io";
+  const keyName = blipbird ? "BLIPBIRD_API_KEY" : "TWITTERAPI_IO_KEY";
+  const apiKey = env[keyName]?.trim();
   if (!apiKey) {
-    throw new Error("TWITTERAPI_IO_KEY is not configured");
+    throw new Error(`${keyName} is not configured`);
   }
 
   const parsed = parsePostUrl(postUrl);
@@ -76,16 +80,16 @@ export async function getPost(apiKey: string, postUrl: string): Promise<Post> {
   const { id } = parsed;
 
   const res = await fetch(
-    `${API_BASE}/twitter/tweets?tweet_ids=${encodeURIComponent(id)}`,
-    { headers: { "X-API-Key": apiKey } }
+    `https://${host}/twitter/tweets?tweet_ids=${encodeURIComponent(id)}`,
+    { headers: { "X-API-Key": apiKey }, redirect: "error" }
   );
 
   if (!res.ok) {
-    throw new Error(`twitterapi.io request failed: ${res.status}`);
+    throw new Error(`${host} request failed: ${res.status}`);
   }
 
   const data = (await res.json()) as TwitterApiResponse;
-  const tweet = data.tweets?.[0];
+  const tweet = data.tweets?.find((item) => item.id === id);
   if (!tweet) {
     throw new Error("Post not found");
   }

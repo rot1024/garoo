@@ -1,5 +1,5 @@
 // ARCHIVED: Browser Rendering (puppeteer) based X provider.
-// Superseded by the twitterapi.io provider in ./x.ts, but kept here because it
+// Superseded by the X API provider in ./x.ts, but kept here because it
 // may be revived later. Not wired into index.ts. Uses the BROWSER binding.
 import puppeteer, { Browser } from "@cloudflare/puppeteer";
 import type { Post, Author, Media } from "../types";

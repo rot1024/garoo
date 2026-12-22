@@ -13,7 +13,7 @@ Runs on [Cloudflare Workers](https://workers.cloudflare.com/). The Worker lives 
 - **Receiver**: Discord
   - A cron trigger polls the channel every minute (a single-flight lock in D1 prevents overlapping runs)
   - `POST /webhook` accepts `{ "content": "<url> <category> <tags...>" }` for manual/other integrations
-- **Provider**: Twitter / X (via [twitterapi.io](https://twitterapi.io/) — fetches text, author, photos, and the highest-bitrate mp4 for videos)
+- **Provider**: Twitter / X (via the official [X API](https://docs.x.com/x-api), [pay-per-use](https://docs.x.com/x-api/getting-started/pricing) — fetches text, author, photos, and the highest-bitrate mp4 for videos)
 - **Stores** (a post is saved to every configured store):
   - **D1** — post metadata (`pictures` table)
   - **Dropbox** — media files (per-author / per-category folders)
@@ -182,7 +182,7 @@ npx wrangler d1 create garoo          # set the database_id in wrangler.toml
 npx wrangler r2 bucket create garoo
 
 # Configure secrets
-npx wrangler secret put TWITTERAPI_IO_KEY
+npx wrangler secret put X_BEARER_TOKEN             # app Bearer Token from https://console.x.com
 npx wrangler secret put DISCORD_BOT_TOKEN
 npx wrangler secret put DISCORD_CHANNEL_ID
 npx wrangler secret put DISCORD_USER_ID            # optional: @-mention on errors

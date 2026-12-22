@@ -38,7 +38,7 @@ const STATE_POLL_LOCK = "poll_lock";
 const POLL_LOCK_TTL = 300;
 
 // Max seed URLs handled per cron tick. Each save fans out to many external
-// fetches (twitterapi.io, Dropbox, Notion, Discord), and the free Workers plan
+// fetches (X API, Dropbox, Notion, Discord), and the free Workers plan
 // caps a single invocation at 50 subrequests (~10 per URL). Draining more than
 // this in one tick blew past that mid-loop: saves stopped, reactions/edits
 // failed, and the cursor advanced regardless — silently dropping the rest. Cap
@@ -514,7 +514,7 @@ async function processOneSeed(
 
 async function getPostForSeed(seed: Seed, env: Env): Promise<Post> {
   if (seed.provider === "twitter") {
-    return x.getPost(env.TWITTERAPI_IO_KEY ?? "", seed.url);
+    return x.getPost(env.X_BEARER_TOKEN ?? "", seed.url);
   }
   throw new Error(`Unknown provider: ${seed.provider}`);
 }

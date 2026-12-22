@@ -5,7 +5,7 @@ compatibility_flags = ["nodejs_compat"]
 
 # Browser Rendering API binding (commented out — not currently used).
 # Kept for the archived browser-based provider (src/providers/x_browser.ts),
-# which may be revived later. The active provider uses twitterapi.io instead.
+# which may be revived later. The active provider uses the X API instead.
 # browser = { binding = "BROWSER" }
 
 # KV namespace. Now only holds the Dropbox OAuth token (refreshed ~hourly, so a
@@ -52,7 +52,7 @@ run_worker_first = ["/api/*", "/webhook", "/rescan", "/import-dropbox", "/reconc
 [vars]
 DEBUG = "false"
 
-# All config (DROPBOX_*, NOTION_*, DISCORD_*, TWITTERAPI_IO_KEY) is provided via
+# All config (DROPBOX_*, NOTION_*, DISCORD_*, X_BEARER_TOKEN) is provided via
 # `wrangler secret put` — see Env in src/types.ts. No plaintext [vars] here so
 # they cannot clobber the secrets on deploy.
 

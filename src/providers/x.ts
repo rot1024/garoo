@@ -1,38 +1,50 @@
 import type { Post, Author, Media } from "../types";
 
-const API_BASE = "https://api.twitterapi.io";
+const API_BASE = "https://api.x.com/2";
 
-interface TwitterApiResponse {
-  tweets?: Tweet[];
-  status?: string;
-  msg?: string;
+// X is midway through renaming "tweet" to "post": the OpenAPI spec says
+// note_post, the data dictionary says note_tweet. Accept either in responses.
+interface PostResponse {
+  data?: PostData;
+  includes?: { users?: UserData[]; media?: MediaItem[] };
+  errors?: ApiProblem[];
+  title?: string;
+  detail?: string;
 }
 
-interface Tweet {
+interface ApiProblem {
+  title?: string;
+  detail?: string;
+  message?: string;
+}
+
+interface PostData {
   id: string;
-  url?: string;
   text?: string;
-  createdAt?: string;
-  author?: TweetAuthor;
-  extendedEntities?: { media?: MediaItem[] };
+  note_post?: { text?: string }; // full text of posts over 280 characters
+  note_tweet?: { text?: string };
+  created_at?: string; // ISO 8601
+  author_id?: string;
+  attachments?: { media_keys?: string[] };
 }
 
-interface TweetAuthor {
-  id?: string;
-  userName?: string;
+interface UserData {
+  id: string;
+  username?: string;
   name?: string;
-  profilePicture?: string;
   description?: string;
+  profile_image_url?: string;
 }
 
 interface MediaItem {
+  media_key?: string;
   type?: string; // "photo" | "video" | "animated_gif"
-  media_url_https?: string;
-  video_info?: { variants?: Variant[] };
+  url?: string; // photos only
+  variants?: Variant[]; // videos and GIFs only
 }
 
 interface Variant {
-  bitrate?: number;
+  bit_rate?: number;
   content_type?: string;
   url?: string;
 }
@@ -61,11 +73,17 @@ export function parsePostUrl(
 }
 
 /**
- * Fetch a post from Twitter/X via twitterapi.io
+ * Fetch a post from the official X API v2 (app-only Bearer Token).
+ *
+ * Billed per returned object, including expansions: the post, its author, and
+ * each media item. Only expand what we store.
  */
-export async function getPost(apiKey: string, postUrl: string): Promise<Post> {
-  if (!apiKey) {
-    throw new Error("TWITTERAPI_IO_KEY is not configured");
+export async function getPost(
+  bearerToken: string,
+  postUrl: string
+): Promise<Post> {
+  if (!bearerToken) {
+    throw new Error("X_BEARER_TOKEN is not configured");
   }
 
   const parsed = parsePostUrl(postUrl);
@@ -73,62 +91,91 @@ export async function getPost(apiKey: string, postUrl: string): Promise<Post> {
     throw new Error("Invalid X post URL");
   }
 
-  const { id } = parsed;
-
+  const params = new URLSearchParams({
+    "post.fields": "attachments,created_at,note_post,text",
+    expansions: "author_id,attachments.media_keys",
+    "user.fields": "description,name,profile_image_url,username",
+    "media.fields": "type,url,variants",
+  });
   const res = await fetch(
-    `${API_BASE}/twitter/tweets?tweet_ids=${encodeURIComponent(id)}`,
-    { headers: { "X-API-Key": apiKey } }
+    `${API_BASE}/tweets/${encodeURIComponent(parsed.id)}?${params}`,
+    { headers: { Authorization: `Bearer ${bearerToken}` } }
   );
 
+  const body = (await res.json().catch(() => ({}))) as PostResponse;
   if (!res.ok) {
-    throw new Error(`twitterapi.io request failed: ${res.status}`);
+    throw new Error(errorMessage(res.status, body));
   }
 
-  const data = (await res.json()) as TwitterApiResponse;
-  const tweet = data.tweets?.[0];
-  if (!tweet) {
-    throw new Error("Post not found");
+  // Deleted or protected posts can come back as 200 with only `errors`.
+  const post = body.data;
+  if (!post) {
+    const reason = problemText(body);
+    throw new Error(`Post not found${reason ? `: ${reason}` : ""}`);
   }
 
-  const a = tweet.author ?? {};
-  const screenname = a.userName ?? parsed.screenname;
+  const a = body.includes?.users?.find((u) => u.id === post.author_id);
+  const screenname = a?.username ?? parsed.screenname;
   const author: Author = {
-    id: a.id ?? "",
+    id: a?.id ?? post.author_id ?? "",
     screen_name: screenname,
-    name: a.name ?? "",
-    description: a.description ?? "",
-    avatar: a.profilePicture ?? "",
+    name: a?.name ?? "",
+    description: a?.description ?? "",
+    avatar: a?.profile_image_url ?? "",
     provider: "twitter",
   };
 
-  const media = extractMedia(tweet.extendedEntities?.media);
+  const media = extractMedia(
+    post.attachments?.media_keys,
+    body.includes?.media
+  );
 
   return {
-    id: tweet.id,
+    id: post.id,
     provider: "twitter",
-    url: `https://x.com/${screenname}/status/${tweet.id}`,
-    timestamp: parseTimestamp(tweet.createdAt),
-    content: tweet.text ?? "",
+    url: `https://x.com/${screenname}/status/${post.id}`,
+    timestamp: parseTimestamp(post.created_at),
+    content: (post.note_post ?? post.note_tweet)?.text ?? post.text ?? "",
     author,
     media: media.length > 0 ? media : undefined,
   };
 }
 
+function problemText(body: PostResponse): string {
+  const e = body.errors?.[0];
+  return (
+    body.detail || e?.detail || e?.message || body.title || e?.title || ""
+  );
+}
+
+function errorMessage(status: number, body: PostResponse): string {
+  const hint =
+    status === 401
+      ? "check X_BEARER_TOKEN"
+      : status === 402
+        ? "out of X API credits, top up at https://console.x.com"
+        : status === 429
+          ? "rate or usage limit reached"
+          : "";
+  const details = [problemText(body), hint].filter(Boolean).join("; ");
+  return `X API request failed: ${status}${details ? ` (${details})` : ""}`;
+}
+
 /**
- * Convert twitterapi.io media entries into standard Media objects.
+ * Convert X API media into standard Media objects, in the post's own order
+ * (includes.media is a lookup table, joined by media_key).
  * Photos use the large variant; videos/GIFs use the highest-bitrate mp4.
  */
-function extractMedia(items?: MediaItem[]): Media[] {
-  if (!items) return [];
-
+function extractMedia(keys?: string[], items?: MediaItem[]): Media[] {
   const media: Media[] = [];
-  for (const item of items) {
-    if (item.type === "photo") {
-      if (item.media_url_https) {
-        media.push({ type: "photo", url: toLargePhoto(item.media_url_https) });
+  for (const key of keys ?? []) {
+    const item = items?.find((m) => m.media_key === key);
+    if (item?.type === "photo") {
+      if (item.url) {
+        media.push({ type: "photo", url: toLargePhoto(item.url) });
       }
-    } else if (item.type === "video" || item.type === "animated_gif") {
-      const url = bestMp4(item.video_info?.variants);
+    } else if (item?.type === "video" || item?.type === "animated_gif") {
+      const url = bestMp4(item.variants);
       if (url) {
         media.push({ type: "video", url });
       }
@@ -145,7 +192,7 @@ function bestMp4(variants?: Variant[]): string | undefined {
   let best: Variant | undefined;
   for (const v of variants) {
     if (v.content_type !== "video/mp4" || !v.url) continue;
-    if (!best || (v.bitrate ?? 0) > (best.bitrate ?? 0)) {
+    if (!best || (v.bit_rate ?? 0) > (best.bit_rate ?? 0)) {
       best = v;
     }
   }
@@ -166,7 +213,7 @@ function toLargePhoto(url: string): string {
 }
 
 /**
- * Parse twitterapi.io createdAt ("Tue Mar 21 20:50:14 +0000 2006") to ISO 8601.
+ * Normalize the X API created_at to ISO 8601.
  */
 function parseTimestamp(createdAt?: string): string {
   if (!createdAt) return "";

@@ -50,9 +50,9 @@ export interface Env {
   // DEBUG — the gallery is a production surface, not a debug action.
   ACCESS_TEAM_DOMAIN?: string; // e.g. "myteam.cloudflareaccess.com"
   ACCESS_AUD?: string; // the Access application's AUD tag
-  TWITTERAPI_IO_KEY?: string;
+  X_BEARER_TOKEN?: string; // X API app-only Bearer Token
   // Kept for the archived browser-based provider (providers/x_browser.ts),
-  // which may be revived later. Not used by the active twitterapi.io provider.
+  // which may be revived later. Not used by the active X API provider.
   BROWSER?: Fetcher;
   DISCORD_BOT_TOKEN?: string;
   DISCORD_CHANNEL_ID?: string;

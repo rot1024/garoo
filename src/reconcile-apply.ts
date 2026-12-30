@@ -1,9 +1,12 @@
 /** One item whose category in a store doesn't match D1. */
 export interface Drift {
   key: string; // R2 key / Dropbox path / Notion page id
+  id: string; // post id
   from: string; // category in the store ("" = none)
   to: string; // category it should have ("" = none)
 }
+
+export type Outcome = "moved" | "deleted" | "gone";
 
 export interface ReconcileOptions {
   dry: boolean;
@@ -20,6 +23,7 @@ export interface ApplyResult {
   failedList: Array<{ key: string; error: string }>;
   changes: Record<string, number>; // "from → to" → count
   remaining: number; // drifted items left over because of maxWrites
+  drifted?: Drift[]; // dry only: what was found
 }
 
 export interface ReconcilePage extends ApplyResult {
@@ -35,7 +39,7 @@ export async function applyDrift(
   drifted: Drift[],
   opts: ReconcileOptions,
   concurrency: number,
-  fix: (d: Drift) => Promise<"moved" | "deleted" | "gone">
+  fix: (d: Drift) => Promise<Outcome>
 ): Promise<ApplyResult> {
   const res: ApplyResult = {
     moved: 0,
@@ -53,6 +57,7 @@ export async function applyDrift(
   if (opts.dry) {
     drifted.forEach(count);
     res.moved = drifted.length;
+    res.drifted = drifted;
     return res;
   }
 

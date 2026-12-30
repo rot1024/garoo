@@ -1,9 +1,10 @@
 import type { Env, Post, Author } from "../types";
 import type { Store } from "./index";
-import { isText, isSpecialCategory, isSpecialCategoryName } from "../post";
+import { isText, isSpecialCategory, notionCategory } from "../post";
 import {
   applyDrift,
   type Drift,
+  type Outcome,
   type ReconcileOptions,
   type ReconcilePage,
 } from "../reconcile-apply";
@@ -161,18 +162,13 @@ export class NotionStore implements Store {
         missing++;
         continue;
       }
-      const want = isSpecialCategoryName(d1cat) ? "" : d1cat;
+      const want = notionCategory(d1cat);
       if (p.cat === want) ok++;
-      else drifted.push({ key: p.pageId, from: p.cat, to: want });
+      else drifted.push({ key: p.pageId, id: p.postId, from: p.cat, to: want });
     }
 
     // Notion allows ~3 requests/s, so update one at a time.
-    const applied = await applyDrift(drifted, opts, 1, async (d) => {
-      await this.updatePage(d.key, {
-        [P.postCategory]: { select: d.to ? { name: d.to } : null },
-      });
-      return "moved";
-    });
+    const applied = await applyDrift(drifted, opts, 1, (d) => this.fixCategory(d));
     return {
       scanned: pages.length,
       ok,
@@ -182,6 +178,14 @@ export class NotionStore implements Store {
       nextCursor: data.next_cursor ?? undefined,
       lastCreated: results[results.length - 1]?.created_time,
     };
+  }
+
+  /** Set one page's Category (or clear it). */
+  async fixCategory(d: Drift): Promise<Outcome> {
+    await this.updatePage(d.key, {
+      [P.postCategory]: { select: d.to ? { name: d.to } : null },
+    });
+    return "moved";
   }
 
   // --- author ---

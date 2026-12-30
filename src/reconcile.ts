@@ -6,6 +6,7 @@ import { normBase } from "./stores/r2key";
 import {
   applyDrift,
   type Drift,
+  type Outcome,
   type ReconcileOptions,
   type ReconcilePage,
 } from "./reconcile-apply";
@@ -15,7 +16,7 @@ const DEFAULT_CATEGORY = "uncategorized";
 const FILENAME_RE = /^(.+)_(\d{15,})(?:_\d+)?\.[A-Za-z0-9]+$/;
 
 /** Canonical folder/category for a D1 category value (empty → uncategorized). */
-function canonical(d1cat: string): string {
+export function canonical(d1cat: string): string {
   return d1cat.length > 0 ? d1cat : DEFAULT_CATEGORY;
 }
 
@@ -74,6 +75,26 @@ export async function handleReconcile(url: URL, env: Env): Promise<Response> {
   return Response.json({ error: "target must be r2 | dropbox | notion" }, { status: 400 });
 }
 
+function r2Prefix(env: Env): string {
+  const base = normBase(env.DROPBOX_BASE_DIR);
+  return `${base ? `${base}/` : ""}${PROVIDER}/`;
+}
+
+/**
+ * Move one R2 object to its category folder. get→put streams count against the
+ * connection limit, so buffer the object (arrayBuffer closes the get stream).
+ */
+export async function fixR2(env: Env, d: Drift): Promise<Outcome> {
+  const prefix = r2Prefix(env);
+  const o = await env.R2!.get(d.key);
+  if (!o) return "gone"; // already moved by a prior run
+  const data = await o.arrayBuffer();
+  const newKey = `${prefix}${d.to}/${d.key.slice(prefix.length + d.from.length + 1)}`;
+  await env.R2!.put(newKey, data, { httpMetadata: o.httpMetadata });
+  await env.R2!.delete(d.key);
+  return "moved";
+}
+
 export async function reconcileR2(
   env: Env,
   d1: D1Store,
@@ -81,8 +102,7 @@ export async function reconcileR2(
   limit: number,
   opts: ReconcileOptions
 ): Promise<ReconcilePage> {
-  const base = normBase(env.DROPBOX_BASE_DIR);
-  const prefix = `${base ? `${base}/` : ""}${PROVIDER}/`;
+  const prefix = r2Prefix(env);
   const listing = await env.R2!.list({ prefix, cursor, limit });
 
   const items = listing.objects
@@ -102,20 +122,10 @@ export async function reconcileR2(
     const d1cat = cats.get(it.id);
     if (d1cat === undefined) missing++;
     else if (it.cat === canonical(d1cat)) ok++;
-    else drifted.push({ key: it.key, from: it.cat, to: canonical(d1cat) });
+    else drifted.push({ key: it.key, id: it.id, from: it.cat, to: canonical(d1cat) });
   }
 
-  // R2 get→put streams count against the connection limit, so buffer each
-  // object (arrayBuffer closes the get stream) and cap concurrency.
-  const applied = await applyDrift(drifted, opts, 4, async (d) => {
-    const o = await env.R2!.get(d.key);
-    if (!o) return "gone"; // already moved by a prior run
-    const data = await o.arrayBuffer();
-    const newKey = `${prefix}${d.to}/${d.key.slice(prefix.length + d.from.length + 1)}`;
-    await env.R2!.put(newKey, data, { httpMetadata: o.httpMetadata });
-    await env.R2!.delete(d.key);
-    return "moved";
-  });
+  const applied = await applyDrift(drifted, opts, 4, (d) => fixR2(env, d));
 
   return {
     scanned: listing.objects.length,
@@ -127,6 +137,29 @@ export async function reconcileR2(
   };
 }
 
+function dropboxRoot(dropbox: DropboxStore): string {
+  return `${dropbox.baseDirPath()}/${PROVIDER}/`;
+}
+
+/** Move one Dropbox file to its category folder. */
+export async function fixDropbox(dropbox: DropboxStore, d: Drift): Promise<Outcome> {
+  const filename = d.key.slice(d.key.lastIndexOf("/") + 1);
+  try {
+    await retry429(() =>
+      dropbox.moveFile(d.key, `${dropboxRoot(dropbox)}${d.to}/${filename}`)
+    );
+    return "moved";
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("from_lookup/not_found")) return "gone"; // already moved
+    // "to/conflict" → the file already exists in the right folder → this one is
+    // a redundant duplicate; remove it (recoverable from Dropbox trash).
+    if (!msg.includes("to/conflict")) throw e;
+    await retry429(() => dropbox.deleteFile(d.key));
+    return "deleted";
+  }
+}
+
 export async function reconcileDropbox(
   dropbox: DropboxStore,
   d1: D1Store,
@@ -134,7 +167,7 @@ export async function reconcileDropbox(
   limit: number,
   opts: ReconcileOptions
 ): Promise<ReconcilePage> {
-  const root = `${dropbox.baseDirPath()}/${PROVIDER}/`;
+  const root = dropboxRoot(dropbox);
   const { files, cursor: nextCursor, hasMore } = await dropbox.listFolder(cursor, limit);
 
   const items = files
@@ -144,7 +177,7 @@ export async function reconcileDropbox(
       if (!m) return null;
       // <base>/twitter/<cat>/<...>/<file>; "" when it isn't in a category folder
       const rest = path.startsWith(root.toLowerCase()) ? path.slice(root.length) : "";
-      return { path, filename, id: m[2], cat: rest.includes("/") ? rest.split("/")[0] : "" };
+      return { path, id: m[2], cat: rest.includes("/") ? rest.split("/")[0] : "" };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
@@ -152,7 +185,6 @@ export async function reconcileDropbox(
   let ok = 0;
   let missing = 0;
   const drifted: Drift[] = [];
-  const filenames = new Map<string, string>();
   for (const it of items) {
     const d1cat = cats.get(it.id);
     if (d1cat === undefined) {
@@ -165,25 +197,11 @@ export async function reconcileDropbox(
       ok++;
       continue;
     }
-    filenames.set(it.path, it.filename);
-    drifted.push({ key: it.path, from: it.cat, to });
+    drifted.push({ key: it.path, id: it.id, from: it.cat, to });
   }
 
   // move_v2/delete_v2 share a low write-rate limit: low concurrency + 429 retry.
-  const applied = await applyDrift(drifted, opts, 4, async (d) => {
-    try {
-      await retry429(() => dropbox.moveFile(d.key, `${root}${d.to}/${filenames.get(d.key)}`));
-      return "moved";
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes("from_lookup/not_found")) return "gone"; // already moved
-      // "to/conflict" → the file already exists in the right folder → this one is
-      // a redundant duplicate; remove it (recoverable from Dropbox trash).
-      if (!msg.includes("to/conflict")) throw e;
-      await retry429(() => dropbox.deleteFile(d.key));
-      return "deleted";
-    }
-  });
+  const applied = await applyDrift(drifted, opts, 4, (d) => fixDropbox(dropbox, d));
 
   return { scanned: files.length, ok, missing, ...applied, hasMore, nextCursor };
 }

@@ -11,6 +11,11 @@ export function isSpecialCategory(post: Post): boolean {
   return isSpecialCategoryName(post.category ?? "");
 }
 
+/** The Notion Category for a D1 category ("" = none). */
+export function notionCategory(c: string): string {
+  return isSpecialCategoryName(c) ? "" : c;
+}
+
 export function isSpecialCategoryName(c: string): boolean {
   return c === "" || c === "-" || c === TEXT_CATEGORY;
 }

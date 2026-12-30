@@ -6,6 +6,7 @@ import {
   RECONCILE_TARGETS,
   formatJob,
   getJob,
+  getPlan,
   startJob,
   stopJob,
   targetProblem,
@@ -16,7 +17,8 @@ const CMD = "garoo";
 const HELP = [
   "garoo login <service> <code?>",
   "garoo reconcile <dropbox|notion|r2> — count items whose category differs from D1",
-  "garoo reconcile <dropbox|notion|r2> run — fix them",
+  "garoo reconcile <dropbox|notion|r2> run — fix what the last dry run found (or scan and fix, if none)",
+  "garoo reconcile <dropbox|notion|r2> run full — always scan everything",
   "garoo reconcile status | stop",
   "garoo help",
 ].join("\n");
@@ -106,7 +108,7 @@ async function reconcileCommand(
     await reply("D1 is not configured");
     return;
   }
-  const [what, mode, ...rest] = args;
+  const [what, mode, full, ...rest] = args;
   const job = await getJob(state);
 
   if ((what === "status" || what === "stop") && !mode) {
@@ -114,13 +116,13 @@ async function reconcileCommand(
       await reply("no reconcile is running");
       return;
     }
-    if (what === "stop") await stopJob(state);
+    if (what === "stop") await stopJob(env, state, job);
     await reply(formatJob(job, what === "stop" ? "🛑 stopped:" : "⏳"));
     return;
   }
 
   const target = RECONCILE_TARGETS.find((t) => t === what) as ReconcileTarget | undefined;
-  if (!target || (mode && mode !== "run") || rest.length > 0) {
+  if (!target || (mode && mode !== "run") || (full && full !== "full") || rest.length > 0) {
     await reply(HELP);
     return;
   }
@@ -134,7 +136,12 @@ async function reconcileCommand(
     return;
   }
   const dry = mode !== "run";
-  const progressId =
-    (await reply(`⏳ reconcile ${target}${dry ? " (dry run)" : ""} queued`)) || undefined;
-  await startJob(state, { target, dry, requestId, progressId });
+  const plan = dry || full ? null : await getPlan(state, target);
+  const how = dry
+    ? "dry run"
+    : plan
+      ? `${plan.length} item(s) from the last dry run`
+      : "full scan";
+  const progressId = (await reply(`⏳ reconcile ${target} (${how}) queued`)) || undefined;
+  await startJob(state, { target, dry, requestId, progressId, plan: plan ?? undefined });
 }

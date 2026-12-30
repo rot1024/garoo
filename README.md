@@ -52,13 +52,16 @@ reconcile each store from Discord to bring Dropbox, R2, and Notion back in line:
 ```
 garoo reconcile dropbox        # dry run: count what differs from D1
 garoo reconcile dropbox run    # fix it (targets: dropbox | notion | r2)
+garoo reconcile dropbox run full  # fix it, ignoring the dry run's findings
 garoo reconcile status         # progress of the running job
 garoo reconcile stop           # stop it
 ```
 
 The command only queues a job; the cron then advances it a few pages per minute,
 in ticks that have no new Discord messages, and replies with the totals when
-done. One job runs at a time, and only `DISCORD_USER_ID` may use it. An
+done. A finished dry run remembers what it found (up to 1000 items, for 24
+hours), and `run` then fixes just those after re-checking D1; without such a list
+it scans everything. One job runs at a time, and only `DISCORD_USER_ID` may use it. An
 uncategorized post is moved to `uncategorized/` in Dropbox/R2, and its Category
 is cleared in Notion. If a Dropbox file already exists in the right folder, the
 stray one is deleted (recoverable from the Dropbox trash). Tags are not synced.
@@ -184,7 +187,7 @@ up to date.
 
 - `garoo login dropbox` → returns the Dropbox authorize URL
 - `garoo login dropbox <code>` → exchanges the code and stores the refresh token in KV
-- `garoo reconcile <dropbox|notion|r2> [run]` / `garoo reconcile status` / `garoo reconcile stop` → sync a store to the D1 categories (see [Categories](#categories))
+- `garoo reconcile <dropbox|notion|r2> [run [full]]` / `garoo reconcile status` / `garoo reconcile stop` → sync a store to the D1 categories (see [Categories](#categories))
 - `garoo help`
 
 ## Deployment

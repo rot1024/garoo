@@ -8,6 +8,9 @@ export function isText(post: Post): boolean {
 }
 
 export function isSpecialCategory(post: Post): boolean {
-  const c = post.category ?? "";
+  return isSpecialCategoryName(post.category ?? "");
+}
+
+export function isSpecialCategoryName(c: string): boolean {
   return c === "" || c === "-" || c === TEXT_CATEGORY;
 }

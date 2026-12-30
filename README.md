@@ -47,8 +47,23 @@ responds.
 D1 is the source of truth for a post's category. If categories drift across
 stores (a renamed/normalized category, a missed move, files left in the wrong
 folder), normalize D1 first (e.g. `UPDATE pictures SET category=...`) and then
-run `GET /reconcile?target=...&dry=0` for each store to bring Dropbox, R2, and
-Notion back in line.
+reconcile each store from Discord to bring Dropbox, R2, and Notion back in line:
+
+```
+garoo reconcile dropbox        # dry run: count what differs from D1
+garoo reconcile dropbox run    # fix it (targets: dropbox | notion | r2)
+garoo reconcile status         # progress of the running job
+garoo reconcile stop           # stop it
+```
+
+The command only queues a job; the cron then advances it a few pages per minute,
+in ticks that have no new Discord messages, and replies with the totals when
+done. One job runs at a time, and only `DISCORD_USER_ID` may use it. An
+uncategorized post is moved to `uncategorized/` in Dropbox/R2, and its Category
+is cleared in Notion. If a Dropbox file already exists in the right folder, the
+stray one is deleted (recoverable from the Dropbox trash). Tags are not synced.
+
+`GET /reconcile` does the same one page at a time, but needs [debug mode](#debug-mode).
 
 ## Gallery
 
@@ -86,7 +101,7 @@ path, with `/api/*` handled by the Worker (`run_worker_first` in
 D1 is the source of truth. A category change via the gallery updates D1 **and**
 moves the post's R2 objects to the new category path (the gallery keeps
 resolving them). Dropbox and Notion are brought in line with the existing
-`GET /reconcile?target=...&dry=0` flow (see [Categories](#categories)).
+`garoo reconcile` command (see [Categories](#categories)).
 
 ### Auth
 
@@ -169,6 +184,7 @@ up to date.
 
 - `garoo login dropbox` → returns the Dropbox authorize URL
 - `garoo login dropbox <code>` → exchanges the code and stores the refresh token in KV
+- `garoo reconcile <dropbox|notion|r2> [run]` / `garoo reconcile status` / `garoo reconcile stop` → sync a store to the D1 categories (see [Categories](#categories))
 - `garoo help`
 
 ## Deployment
@@ -185,7 +201,7 @@ npx wrangler r2 bucket create garoo
 npx wrangler secret put X_BEARER_TOKEN             # app Bearer Token from https://console.x.com
 npx wrangler secret put DISCORD_BOT_TOKEN
 npx wrangler secret put DISCORD_CHANNEL_ID
-npx wrangler secret put DISCORD_USER_ID            # optional: @-mention on errors
+npx wrangler secret put DISCORD_USER_ID            # optional: @-mention on errors; required for `garoo reconcile`
 npx wrangler secret put DROPBOX_CLIENT_ID
 npx wrangler secret put DROPBOX_CLIENT_SECRET
 npx wrangler secret put DROPBOX_BASE_DIR           # e.g. /garo

@@ -20,6 +20,7 @@ import { isText } from "./post";
 import { isCommand, processCommand } from "./commands";
 import { handleImport } from "./import";
 import { handleReconcile } from "./reconcile";
+import { tickReconcile } from "./reconcile-job";
 import { handleGallery } from "./gallery";
 
 // Poll state lives in D1 (the `state` table via D1State), not KV: the poll lock
@@ -160,7 +161,10 @@ export default {
       // exact "silent failure, nothing in Discord" symptom. Log the outcome and
       // any error so they show in `wrangler tail` / Workers Logs.
       pollDiscord(env)
-        .then((r) => {
+        .then(async (r) => {
+          // Spend the subrequest budget on a reconcile job only when there was
+          // nothing to archive.
+          if (r.status === "no_new_messages") await tickReconcile(env);
           if (r.status !== "no_new_messages" && r.status !== "locked") {
             console.log("poll:", JSON.stringify(r));
           }
@@ -270,7 +274,7 @@ async function runPoll(
 
     // Handle commands (e.g. "garoo login dropbox <code>")
     if (isCommand(content)) {
-      await processCommand(content, env, message.id);
+      await processCommand(content, env, message.id, message.author.id);
       processed++;
       cursorId = message.id;
       continue;

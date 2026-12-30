@@ -38,6 +38,18 @@ export class D1State {
       .run();
   }
 
+  /**
+   * Compare-and-swap: replace the value only if it is still `expected`. Returns
+   * false if someone else changed or deleted it in the meantime.
+   */
+  async replace(key: string, expected: string, value: string): Promise<boolean> {
+    const res = await this.db
+      .prepare("UPDATE state SET value = ? WHERE key = ? AND value = ?")
+      .bind(value, key, expected)
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+
   async delete(key: string): Promise<void> {
     await this.db.prepare("DELETE FROM state WHERE key = ?").bind(key).run();
   }

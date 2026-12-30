@@ -95,15 +95,19 @@ export class D1Store implements Store {
     provider: string
   ): Promise<Map<string, string>> {
     const map = new Map<string, string>();
-    if (ids.length === 0) return map;
-    const placeholders = ids.map(() => "?").join(",");
-    const { results } = await this.db
-      .prepare(
-        `SELECT id, category FROM pictures WHERE provider = ? AND id IN (${placeholders})`
-      )
-      .bind(provider, ...ids)
-      .all<{ id: string; category: string | null }>();
-    for (const r of results) map.set(r.id, r.category ?? "");
+    // D1 allows at most 100 bound parameters per query (ids + provider).
+    const CHUNK = 90;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => "?").join(",");
+      const { results } = await this.db
+        .prepare(
+          `SELECT id, category FROM pictures WHERE provider = ? AND id IN (${placeholders})`
+        )
+        .bind(provider, ...chunk)
+        .all<{ id: string; category: string | null }>();
+      for (const r of results) map.set(r.id, r.category ?? "");
+    }
     return map;
   }
 

@@ -1,6 +1,12 @@
 import type { Env, Post, Author } from "../types";
 import type { Store } from "./index";
-import { isText, isSpecialCategory } from "../post";
+import { isText, isSpecialCategory, isSpecialCategoryName } from "../post";
+import {
+  applyDrift,
+  type Drift,
+  type ReconcileOptions,
+  type ReconcilePage,
+} from "../reconcile-apply";
 
 const API = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
@@ -93,62 +99,88 @@ export class NotionStore implements Store {
   }
 
   /**
-   * General reconcile: scan one page of the post DB and update any page whose
-   * Category select doesn't match D1 (the source of truth). Idempotent and
-   * re-runnable for any future drift. Paginate via the returned nextCursor.
-   * Empty/special D1 categories are left as-is (save() doesn't set Category
-   * for them).
+   * General reconcile: scan one page of the post DB (oldest first) and update
+   * any page whose Category select doesn't match D1 (the source of truth).
+   * Uncategorized/special D1 categories mean "no Category" in Notion, exactly
+   * like save(), so a leftover select is cleared. Pages not in D1 are left as-is.
+   * Paginate via the returned nextCursor; `since` restarts the scan from a
+   * created_time (a long scan is split into windows, see reconcile-job.ts).
    */
   async reconcileCategories(
     d1: { getCategories(ids: string[], provider: string): Promise<Map<string, string>> },
     cursor: string | undefined,
-    pageSize = 40
-  ): Promise<{ scanned: number; updated: number; hasMore: boolean; nextCursor?: string }> {
+    opts: ReconcileOptions & { since?: string; pageSize?: number }
+  ): Promise<ReconcilePage & { lastCreated?: string }> {
+    const body: Json = {
+      page_size: opts.pageSize ?? 40,
+      sorts: [{ timestamp: "created_time", direction: "ascending" }],
+    };
+    if (cursor) body.start_cursor = cursor;
+    if (opts.since) {
+      body.filter = {
+        timestamp: "created_time",
+        created_time: { on_or_after: opts.since },
+      };
+    }
     const res = await fetch(`${API}/databases/${this.postDB}/query`, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify(
-        cursor ? { page_size: pageSize, start_cursor: cursor } : { page_size: pageSize }
-      ),
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
       throw new Error(`notion query failed (${res.status}): ${await res.text()}`);
     }
     const data = (await res.json()) as {
-      results?: Array<{ id: string; properties?: Record<string, any> }>;
+      results?: Array<{
+        id: string;
+        created_time?: string;
+        properties?: Record<string, any>;
+      }>;
       has_more?: boolean;
       next_cursor?: string | null;
     };
-    const pages = (data.results ?? []).map((r) => {
+    const results = data.results ?? [];
+    const pages = results.map((r) => {
       const props = r.properties ?? {};
       const idProp = props[P.postID]?.rich_text?.[0];
       return {
         pageId: r.id,
-        postId: idProp?.plain_text ?? idProp?.text?.content ?? "",
-        cat: props[P.postCategory]?.select?.name ?? "",
+        postId: (idProp?.plain_text ?? idProp?.text?.content ?? "") as string,
+        cat: (props[P.postCategory]?.select?.name ?? "") as string,
       };
     });
     const ids = [...new Set(pages.map((p) => p.postId).filter((s) => s.length > 0))];
     const d1cats = await d1.getCategories(ids, "twitter");
 
-    let updated = 0;
+    let ok = 0;
+    let missing = 0;
+    const drifted: Drift[] = [];
     for (const p of pages) {
-      if (!p.postId) continue;
       const d1cat = d1cats.get(p.postId);
-      if (d1cat === undefined || d1cat === "") continue; // not in D1 / special-empty
-      if (p.cat === d1cat) continue; // already correct
-      try {
-        await this.updatePage(p.pageId, { [P.postCategory]: { select: { name: d1cat } } });
-        updated++;
-      } catch (e) {
-        console.error(`notion reconcile failed for ${p.pageId}:`, e);
+      if (d1cat === undefined) {
+        missing++;
+        continue;
       }
+      const want = isSpecialCategoryName(d1cat) ? "" : d1cat;
+      if (p.cat === want) ok++;
+      else drifted.push({ key: p.pageId, from: p.cat, to: want });
     }
+
+    // Notion allows ~3 requests/s, so update one at a time.
+    const applied = await applyDrift(drifted, opts, 1, async (d) => {
+      await this.updatePage(d.key, {
+        [P.postCategory]: { select: d.to ? { name: d.to } : null },
+      });
+      return "moved";
+    });
     return {
       scanned: pages.length,
-      updated,
+      ok,
+      missing,
+      ...applied,
       hasMore: !!data.has_more,
       nextCursor: data.next_cursor ?? undefined,
+      lastCreated: results[results.length - 1]?.created_time,
     };
   }
 

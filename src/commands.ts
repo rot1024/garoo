@@ -1,9 +1,25 @@
 import type { Env } from "./types";
 import { sendMessage } from "./discord";
 import { DropboxStore } from "./stores/dropbox";
+import { D1State } from "./stores/state";
+import {
+  RECONCILE_TARGETS,
+  formatJob,
+  getJob,
+  startJob,
+  stopJob,
+  targetProblem,
+  type ReconcileTarget,
+} from "./reconcile-job";
 
 const CMD = "garoo";
-const HELP = ["garoo login <service> <code?>", "garoo help"].join("\n");
+const HELP = [
+  "garoo login <service> <code?>",
+  "garoo reconcile <dropbox|notion|r2> — count items whose category differs from D1",
+  "garoo reconcile <dropbox|notion|r2> run — fix them",
+  "garoo reconcile status | stop",
+  "garoo help",
+].join("\n");
 
 /** Whether a message is a garoo command (e.g. "garoo login dropbox"). */
 export function isCommand(content: string): boolean {
@@ -12,12 +28,14 @@ export function isCommand(content: string): boolean {
 
 /**
  * Handle a garoo command, replying in the Discord channel. Mirrors
- * garoo/command.go: `login <service> <code?>` (Dropbox OAuth) and `help`.
+ * garoo/command.go: `login <service> <code?>` (Dropbox OAuth) and `help`; plus
+ * `reconcile` (owner only), which queues a job that cron advances.
  */
 export async function processCommand(
   content: string,
   env: Env,
-  replyToMessageId: string
+  replyToMessageId: string,
+  authorId: string
 ): Promise<void> {
   const reply = (msg: string) =>
     sendMessage(
@@ -27,7 +45,7 @@ export async function processCommand(
       replyToMessageId
     ).catch((e) => console.error("command reply failed:", e));
 
-  const args = content.split(/\s+/).slice(1); // drop the leading "garoo"
+  const args = content.trim().split(/\s+/).slice(1); // drop the leading "garoo"
   const sub = args[0];
 
   if (!sub || sub === "help") {
@@ -64,5 +82,59 @@ export async function processCommand(
     return;
   }
 
+  if (sub === "reconcile") {
+    // It moves and deletes files, so only the owner may use it.
+    if (!env.DISCORD_USER_ID || authorId !== env.DISCORD_USER_ID) {
+      await reply("reconcile is only for the owner (DISCORD_USER_ID)");
+      return;
+    }
+    await reconcileCommand(args.slice(1), env, replyToMessageId, reply);
+    return;
+  }
+
   await reply(`unknown command: ${sub}`);
+}
+
+async function reconcileCommand(
+  args: string[],
+  env: Env,
+  requestId: string,
+  reply: (msg: string) => Promise<string | undefined | void>
+): Promise<void> {
+  const state = D1State.fromEnv(env);
+  if (!state) {
+    await reply("D1 is not configured");
+    return;
+  }
+  const [what, mode, ...rest] = args;
+  const job = await getJob(state);
+
+  if ((what === "status" || what === "stop") && !mode) {
+    if (!job) {
+      await reply("no reconcile is running");
+      return;
+    }
+    if (what === "stop") await stopJob(state);
+    await reply(formatJob(job, what === "stop" ? "🛑 stopped:" : "⏳"));
+    return;
+  }
+
+  const target = RECONCILE_TARGETS.find((t) => t === what) as ReconcileTarget | undefined;
+  if (!target || (mode && mode !== "run") || rest.length > 0) {
+    await reply(HELP);
+    return;
+  }
+  if (job) {
+    await reply(formatJob(job, "already running:"));
+    return;
+  }
+  const problem = targetProblem(env, target);
+  if (problem) {
+    await reply(problem);
+    return;
+  }
+  const dry = mode !== "run";
+  const progressId =
+    (await reply(`⏳ reconcile ${target}${dry ? " (dry run)" : ""} queued`)) || undefined;
+  await startJob(state, { target, dry, requestId, progressId });
 }

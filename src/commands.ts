@@ -17,7 +17,7 @@ const CMD = "garoo";
 const HELP = [
   "garoo login <service> <code?>",
   "garoo reconcile <dropbox|notion|r2> — count items whose category differs from D1",
-  "garoo reconcile <dropbox|notion|r2> run — fix what the last dry run found (or scan and fix, if none)",
+  "garoo reconcile <dropbox|notion|r2> run — fix what the last dry run found or the last run failed on (or scan and fix, if none)",
   "garoo reconcile <dropbox|notion|r2> run full — always scan everything",
   "garoo reconcile status | stop",
   "garoo help",
@@ -140,7 +140,7 @@ async function reconcileCommand(
   const how = dry
     ? "dry run"
     : plan
-      ? `${plan.length} item(s) from the last dry run`
+      ? `${plan.length} remembered item(s)`
       : "full scan";
   const progressId = (await reply(`⏳ reconcile ${target} (${how}) queued`)) || undefined;
   await startJob(state, { target, dry, requestId, progressId, plan: plan ?? undefined });

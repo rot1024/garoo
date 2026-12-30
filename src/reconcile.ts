@@ -21,14 +21,14 @@ export function canonical(d1cat: string): string {
 }
 
 /** Retry a Dropbox write on 429 (too_many_write_operations) with backoff. */
-async function retry429<T>(fn: () => Promise<T>, tries = 2): Promise<T> {
+async function retry429<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await fn();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (i < tries - 1 && (msg.includes("(429)") || msg.includes("too_many_write"))) {
-        await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+        await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
         continue;
       }
       throw e;
@@ -141,6 +141,10 @@ function dropboxRoot(dropbox: DropboxStore): string {
   return `${dropbox.baseDirPath()}/${PROVIDER}/`;
 }
 
+// Parallel writes to one Dropbox account hit "too_many_write_operations" (429),
+// so write one at a time.
+export const DROPBOX_WRITE_CONCURRENCY = 1;
+
 /** Move one Dropbox file to its category folder. */
 export async function fixDropbox(dropbox: DropboxStore, d: Drift): Promise<Outcome> {
   const filename = d.key.slice(d.key.lastIndexOf("/") + 1);
@@ -200,8 +204,7 @@ export async function reconcileDropbox(
     drifted.push({ key: it.path, id: it.id, from: it.cat, to });
   }
 
-  // move_v2/delete_v2 share a low write-rate limit: low concurrency + 429 retry.
-  const applied = await applyDrift(drifted, opts, 4, (d) => fixDropbox(dropbox, d));
+  const applied = await applyDrift(drifted, opts, DROPBOX_WRITE_CONCURRENCY, (d) => fixDropbox(dropbox, d));
 
   return { scanned: files.length, ok, missing, ...applied, hasMore, nextCursor };
 }

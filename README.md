@@ -61,7 +61,7 @@ The command only queues a job; the cron then advances it a few pages per minute,
 in ticks that have no new Discord messages, and replies with the totals when
 done. A finished dry run remembers what it found (up to 1000 items, for 24
 hours), and `run` then fixes just those after re-checking D1; without such a list
-it scans everything. One job runs at a time, and only `DISCORD_USER_ID` may use it. An
+it scans everything. If some items fail, the next `run` retries just those. One job runs at a time, and only `DISCORD_USER_ID` may use it. An
 uncategorized post is moved to `uncategorized/` in Dropbox/R2, and its Category
 is cleared in Notion. If a Dropbox file already exists in the right folder, the
 stray one is deleted (recoverable from the Dropbox trash). Tags are not synced.

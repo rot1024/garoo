@@ -20,7 +20,7 @@ export interface ApplyResult {
   moved: number; // fixed (or, when dry, would be fixed)
   deleted: number; // redundant duplicates removed
   failed: number;
-  failedList: Array<{ key: string; error: string }>;
+  failedList: Array<{ key: string; error: string; item: Drift }>;
   changes: Record<string, number>; // "from → to" → count
   remaining: number; // drifted items left over because of maxWrites
   drifted?: Drift[]; // dry only: what was found
@@ -78,7 +78,7 @@ export async function applyDrift(
           const error = e instanceof Error ? e.message : String(e);
           console.error(`reconcile failed for ${d.key}: ${error}`);
           res.failed++;
-          res.failedList.push({ key: d.key, error });
+          res.failedList.push({ key: d.key, error, item: d });
         }
       })
     );

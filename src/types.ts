@@ -65,6 +65,14 @@ export interface Env {
   // R2 bucket for media files (saved alongside Dropbox)
   R2?: R2Bucket;
 
+  // R2 S3 API credentials, used only to presign media download URLs for the MCP
+  // server (see mcp/download.ts). Optional: without them the MCP server returns
+  // gallery URLs, which need an Access login.
+  R2_ACCOUNT_ID?: string;
+  R2_ACCESS_KEY_ID?: string;
+  R2_SECRET_ACCESS_KEY?: string;
+  R2_BUCKET_NAME?: string; // [vars] in wrangler.toml
+
   // Dropbox store (client creds as secrets; token state cached in KV)
   DROPBOX_CLIENT_ID?: string;
   DROPBOX_CLIENT_SECRET?: string;

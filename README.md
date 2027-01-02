@@ -73,9 +73,9 @@ stray one is deleted (recoverable from the Dropbox trash). Tags are not synced.
 A private web gallery for browsing everything garoo has archived, served by the
 **same Worker** via [Static Assets](https://developers.cloudflare.com/workers/static-assets/).
 The SPA lives in [`web/`](web/) (Vite + React + Tailwind + shadcn/ui +
-framer-motion); its build output (`web/dist`) is served for every non-`/api`
-path, with `/api/*` handled by the Worker (`run_worker_first` in
-`wrangler.toml`).
+framer-motion); its build output (`web/dist`) is served for every path
+except those the Worker handles, such as `/api/*` and `/mcp` (`run_worker_first`
+in `wrangler.toml`).
 
 - **Pinterest-style masonry** (row-major, variable heights) with animated
   filtering, image loading skeletons, and infinite scroll that pages as soon as
@@ -149,7 +149,8 @@ All under `/api/*`, Access-gated except `/api/health` and `/api/session`.
   (`newest|oldest|added_desc|added_asc|random`), `seed` (for `random`),
   `category` (repeatable; empty = uncategorized), `tag` (repeatable), `provider`
   (repeatable), `author` (repeatable), `mediaset` (comma list of
-  `image|video|none`; absent = image+video), `q`, `cursor`, `limit`
+  `image|video|none`; absent = image+video), `q` (repeatable, AND), `since` /
+  `until` (post date, `YYYY-MM-DD` UTC, inclusive), `cursor`, `limit`
 - `GET /api/facets` — category / tag / provider / author counts for the filters
 - `GET /api/pictures/<provider>/<id>` — a single post
 - `PATCH /api/pictures/<provider>/<id>` — edit `{ category?, tags? }`
@@ -183,6 +184,65 @@ Pushes to `main` are deployed by the Cloudflare Git integration (see
 `[build]` command in `wrangler.toml` builds `web/` first so the Static Assets are
 up to date.
 
+## MCP server
+
+`/mcp` on the same Worker is a read-only [MCP](https://modelcontextprotocol.io/)
+server (stateless Streamable HTTP), so an AI client can search the archive and
+fetch its media. The code is in [`src/mcp/`](src/mcp/) and shares its queries
+with the gallery API.
+
+| Tool | What it does |
+|------|--------------|
+| `search_posts` | Search by text, category, tag, author, provider, media type and post date, with sorting and paging |
+| `get_post` | One post by ID |
+| `list_facets` | Categories, tags, authors or providers, with counts |
+| `view_image` | One image, inline (up to 2 MB) |
+| `get_download_urls` | URLs for a post's archived images/videos |
+
+### Auth
+
+Same as the gallery: Access protects the hostname and the Worker verifies the
+Access JWT. MCP clients log in with OAuth, which Access handles through
+[Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/).
+In the Zero Trust dashboard, edit the gallery's Access application →
+**Advanced settings** → turn on **Managed OAuth**, then allow the clients you use:
+
+- Claude Code: **Allow localhost clients** (and **Allow loopback clients**)
+- claude.ai: add `https://claude.ai/api/mcp/auth_callback` to **Allowed redirect URIs**
+
+Use the gallery's existing application rather than a new one for `/mcp`: the
+Worker accepts only the `ACCESS_AUD` audience.
+
+### Connecting
+
+```sh
+claude mcp add --transport http garoo https://<gallery hostname>/mcp
+```
+
+Then run `/mcp` in Claude Code to log in. In claude.ai, add the same URL as a
+custom connector.
+
+For unattended clients, create an Access
+[service token](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/),
+add a **Service Auth** policy for it to the application, and send the
+`CF-Access-Client-Id` and `CF-Access-Client-Secret` headers.
+
+### Media downloads
+
+By default `get_download_urls` returns gallery URLs, which need an Access login
+(or the service token headers). To let the client download files directly (e.g.
+with `curl`), create an R2 API token with **Object Read only** permission on the
+`garoo` bucket and set:
+
+```sh
+npx wrangler secret put R2_ACCOUNT_ID
+npx wrangler secret put R2_ACCESS_KEY_ID
+npx wrangler secret put R2_SECRET_ACCESS_KEY
+```
+
+It then returns presigned R2 URLs, valid for one hour. These bypass Access:
+anyone who has such a URL can download that one file until it expires.
+
 ## Commands (post in Discord)
 
 - `garoo login dropbox` → returns the Dropbox authorize URL
@@ -214,6 +274,9 @@ npx wrangler secret put NOTION_SECONDARY_POST_DB
 npx wrangler secret put NOTION_AUTHOR_DB
 npx wrangler secret put ACCESS_TEAM_DOMAIN         # Cloudflare Access gating the gallery
 npx wrangler secret put ACCESS_AUD                 # (see Auth)
+npx wrangler secret put R2_ACCOUNT_ID              # optional: direct media downloads
+npx wrangler secret put R2_ACCESS_KEY_ID           # for the MCP server
+npx wrangler secret put R2_SECRET_ACCESS_KEY       # (see MCP server)
 
 npm run deploy                                     # builds web/ first via [build]
 ```

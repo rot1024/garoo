@@ -22,6 +22,7 @@ import { handleImport } from "./import";
 import { handleReconcile } from "./reconcile";
 import { tickReconcile } from "./reconcile-job";
 import { handleGallery } from "./gallery";
+import { handleMcp } from "./mcp";
 
 // Poll state lives in D1 (the `state` table via D1State), not KV: the poll lock
 // is written + deleted every cron minute, and KV's free tier only allows
@@ -99,6 +100,9 @@ export default {
     // ultimately to the static-asset SPA via run_worker_first in wrangler.toml).
     const gallery = await handleGallery(request, env);
     if (gallery) return gallery;
+
+    // Read-only MCP server (/mcp), behind the same Cloudflare Access check.
+    if (url.pathname === "/mcp") return handleMcp(request, env);
 
     // Health check (always available)
     if (url.pathname === "/") {

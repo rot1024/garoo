@@ -37,13 +37,13 @@ watch_dir = "web/src"
 # run_worker_first routes API + the DEBUG maintenance endpoints to the Worker
 # first; every other path falls through to the assets, with SPA fallback so
 # client routes like /p/<provider>/<id> return index.html. Cloudflare Access sits
-# in front of the hostname; the Worker also verifies the Access JWT on /api/*
-# (ACCESS_TEAM_DOMAIN / ACCESS_AUD), independent of DEBUG.
+# in front of the hostname; the Worker also verifies the Access JWT on /api/* and
+# /mcp (ACCESS_TEAM_DOMAIN / ACCESS_AUD), independent of DEBUG.
 [assets]
 directory = "web/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/webhook", "/rescan", "/import-dropbox", "/reconcile"]
+run_worker_first = ["/api/*", "/mcp", "/webhook", "/rescan", "/import-dropbox", "/reconcile"]
 
 # Non-secret config. DEBUG="true" exposes the unauthenticated HTTP action
 # endpoints (/webhook, /rescan, /import-dropbox); set to "false" (or remove) in
@@ -51,6 +51,8 @@ run_worker_first = ["/api/*", "/webhook", "/rescan", "/import-dropbox", "/reconc
 # this var does not clobber any secret.)
 [vars]
 DEBUG = "false"
+# The R2 binding's bucket name, for presigned download URLs (src/mcp/download.ts).
+R2_BUCKET_NAME = "garoo"
 
 # All config (DROPBOX_*, NOTION_*, DISCORD_*, X_BEARER_TOKEN) is provided via
 # `wrangler secret put` — see Env in src/types.ts. No plaintext [vars] here so

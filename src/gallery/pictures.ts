@@ -37,13 +37,13 @@ interface Row {
   _sortkey?: string | number | null; // computed sort key (list query only)
 }
 
-interface MediaDTO {
+export interface MediaDTO {
   key: string;
   type: "photo" | "video";
   index: number;
 }
 
-interface PictureDTO {
+export interface PictureDTO {
   pictureId: number;
   id: string;
   provider: string;
@@ -134,7 +134,7 @@ function encodeCursor(key: string, pictureId: number): string {
     .replace(/=+$/, "");
 }
 
-function decodeCursor(cursor: string): { key: string; pictureId: number } | null {
+export function decodeCursor(cursor: string): { key: string; pictureId: number } | null {
   try {
     const b64 = cursor.replace(/-/g, "+").replace(/_/g, "/");
     const raw = decodeURIComponent(escape(atob(b64)));
@@ -153,17 +153,31 @@ function decodeCursor(cursor: string): { key: string; pictureId: number } | null
  */
 export async function handleList(url: URL, env: Env): Promise<Response> {
   if (!env.DB) return json({ error: "D1 not configured" }, 503);
+  return json(await listPictures(env.DB, env, url.searchParams));
+}
+
+export const SORTS = ["newest", "oldest", "added_desc", "added_asc", "random"] as const;
+export type ListSort = (typeof SORTS)[number];
+
+/**
+ * The query behind GET /api/pictures, shared with the MCP server (see mcp/).
+ * Takes the API's query parameters, plus two the gallery doesn't send: `since`
+ * and `until` (YYYY-MM-DD, both inclusive, on the post date). `q` is repeatable
+ * (AND).
+ */
+export async function listPictures(
+  db: D1Database,
+  env: Env,
+  params: URLSearchParams
+): Promise<{ items: PictureDTO[]; nextCursor: string | null }> {
   const base = normBase(env.DROPBOX_BASE_DIR);
 
   // Sort modes: post date (created_at), registration order (picture_id, i.e.
   // when garoo saved it), or a seeded shuffle (random). All are stable so keyset
   // paging stays consistent: random orders by a deterministic hash of the row id
   // mixed with the seed, so the same seed reproduces the same shuffle.
-  const sortParam = url.searchParams.get("sort") ?? "newest";
-  const SORTS = ["newest", "oldest", "added_desc", "added_asc", "random"] as const;
-  const sort = (SORTS as readonly string[]).includes(sortParam)
-    ? (sortParam as (typeof SORTS)[number])
-    : "newest";
+  const sortParam = params.get("sort") ?? "newest";
+  const sort: ListSort = SORTS.find((s) => s === sortParam) ?? "newest";
 
   // Seeded shuffle. The row's sort value is (picture_id * MULT) % P, where the
   // per-seed MULT is itself spread across [1, P) by a multiply-mod of the seed
@@ -172,7 +186,7 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
   // different multipliers, so the ordering actually reshuffles for tiny ids too;
   // a bare additive seed does not. P = 2147483647 (prime); id*MULT (<=~1e6 * 2e9
   // = 2e15) stays well within int64.
-  const seed = Math.abs(Math.trunc(Number(url.searchParams.get("seed")))) || 0;
+  const seed = Math.abs(Math.trunc(Number(params.get("seed")))) || 0;
   const P = 2147483647n;
   let mult = Number((BigInt(seed) * 2654435761n) % P);
   if (mult === 0) mult = 1;
@@ -180,12 +194,14 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
 
   // Sort key expression + whether it is numeric (how the cursor value is bound)
   // + direction.
+  // (A NULL date never compares, so it would drop out of keyset paging.)
+  const POSTED = "COALESCE(created_at, '')";
   let keyExpr: string;
   let keyNumeric: boolean;
   let desc: boolean;
   switch (sort) {
     case "oldest":
-      keyExpr = "created_at"; keyNumeric = false; desc = false; break;
+      keyExpr = POSTED; keyNumeric = false; desc = false; break;
     case "added_desc":
       keyExpr = "picture_id"; keyNumeric = true; desc = true; break;
     case "added_asc":
@@ -193,11 +209,11 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
     case "random":
       keyExpr = HASH; keyNumeric = true; desc = false; break;
     default: // newest
-      keyExpr = "created_at"; keyNumeric = false; desc = true; break;
+      keyExpr = POSTED; keyNumeric = false; desc = true; break;
   }
 
   const limit = Math.min(
-    Math.max(1, Number(url.searchParams.get("limit")) || DEFAULT_LIMIT),
+    Math.max(1, Number(params.get("limit")) || DEFAULT_LIMIT),
     MAX_LIMIT
   );
 
@@ -208,7 +224,7 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
 
   // Category filter. Keep the empty value ("" = uncategorized) — it must not be
   // dropped, and it matches both '' and NULL categories (the facet groups them).
-  const categories = url.searchParams.getAll("category");
+  const categories = params.getAll("category");
   if (categories.length) {
     const named = categories.filter((c) => c !== "");
     const conds: string[] = [];
@@ -220,19 +236,19 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
     where.push(`(${conds.join(" OR ")})`);
   }
 
-  for (const tag of url.searchParams.getAll("tag").filter(Boolean)) {
+  for (const tag of params.getAll("tag").filter(Boolean)) {
     // Word-boundary match within the space-joined label, case-insensitive.
     where.push("instr(' ' || lower(label) || ' ', ' ' || lower(?) || ' ') > 0");
     binds.push(tag);
   }
 
-  const providers = url.searchParams.getAll("provider").filter(Boolean);
+  const providers = params.getAll("provider").filter(Boolean);
   if (providers.length) {
     where.push(`provider IN (${providers.map(() => "?").join(",")})`);
     binds.push(...providers);
   }
 
-  const authors = url.searchParams.getAll("author").filter(Boolean);
+  const authors = params.getAll("author").filter(Boolean);
   if (authors.length) {
     where.push(
       `lower(user_screenname) IN (${authors.map(() => "?").join(",")})`
@@ -246,7 +262,7 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
   //   NULL media_url = legacy import treated as a single image (see
   //   reconstructMedia); '' = a genuine media-less/text post (= "none").
   const HAS_IMAGE = "(media_url IS NULL OR (media_url != '' AND media_url NOT LIKE '%.mp4%'))";
-  const mediaset = url.searchParams.get("mediaset");
+  const mediaset = params.get("mediaset");
   if (mediaset === null) {
     where.push("(media_url IS NULL OR media_url != '')");
   } else {
@@ -260,16 +276,27 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
     if (conds.length) where.push(`(${conds.join(" OR ")})`);
   }
 
-  const q = url.searchParams.get("q");
-  if (q) {
+  // instr, not LIKE: D1 rejects LIKE patterns over 50 bytes (~16 Japanese
+  // characters), and "_" / "%" in the text would act as wildcards.
+  for (const q of params.getAll("q").filter(Boolean)) {
     where.push(
-      "(description LIKE ? OR user_name LIKE ? OR user_screenname LIKE ?)"
+      "(instr(lower(description), lower(?)) > 0 OR instr(lower(user_name), lower(?)) > 0 OR instr(lower(user_screenname), lower(?)) > 0)"
     );
-    const like = `%${q}%`;
-    binds.push(like, like, like);
+    binds.push(q, q, q);
   }
 
-  const cursorRaw = url.searchParams.get("cursor");
+  const since = params.get("since");
+  if (since) {
+    where.push("substr(created_at, 1, 10) >= ?");
+    binds.push(since);
+  }
+  const until = params.get("until");
+  if (until) {
+    where.push("(created_at != '' AND substr(created_at, 1, 10) <= ?)");
+    binds.push(until);
+  }
+
+  const cursorRaw = params.get("cursor");
   if (cursorRaw) {
     const c = decodeCursor(cursorRaw);
     if (c) {
@@ -293,7 +320,7 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
     `ORDER BY ${orderBy} LIMIT ?`;
   binds.push(limit + 1); // fetch one extra to know if there's a next page
 
-  const { results } = await env.DB.prepare(sql)
+  const { results } = await db.prepare(sql)
     .bind(...binds)
     .all<Row>();
 
@@ -302,7 +329,7 @@ export async function handleList(url: URL, env: Env): Promise<Response> {
   const items = page.map((r) => rowToDto(r, base));
   const nextCursor = hasMore ? items[items.length - 1].cursor : null;
 
-  return json({ items, nextCursor });
+  return { items, nextCursor };
 }
 
 /** GET /api/pictures/:provider/:id — a single post (for detail deep-links). */
@@ -312,13 +339,23 @@ export async function handleGetOne(
   id: string
 ): Promise<Response> {
   if (!env.DB) return json({ error: "D1 not configured" }, 503);
-  const row = await env.DB.prepare(
-    "SELECT * FROM pictures WHERE id = ? AND provider = ? LIMIT 1"
-  )
+  const item = await getPicture(env.DB, env, provider, id);
+  if (!item) return json({ error: "not found" }, 404);
+  return json({ item });
+}
+
+/** A single post, or null if it isn't stored. Shared with the MCP server. */
+export async function getPicture(
+  db: D1Database,
+  env: Env,
+  provider: string,
+  id: string
+): Promise<PictureDTO | null> {
+  const row = await db
+    .prepare("SELECT * FROM pictures WHERE id = ? AND provider = ? LIMIT 1")
     .bind(id, provider)
     .first<Row>();
-  if (!row) return json({ error: "not found" }, 404);
-  return json({ item: rowToDto(row, normBase(env.DROPBOX_BASE_DIR)) });
+  return row ? rowToDto(row, normBase(env.DROPBOX_BASE_DIR)) : null;
 }
 
 /**
@@ -328,55 +365,82 @@ export async function handleGetOne(
  */
 export async function handleFacets(env: Env): Promise<Response> {
   if (!env.DB) return json({ error: "D1 not configured" }, 503);
+  return json(await getFacets(env.DB));
+}
 
-  const cats = await env.DB.prepare(
-    `SELECT COALESCE(NULLIF(category, ''), '') AS category, COUNT(*) AS n
-     FROM pictures GROUP BY category ORDER BY n DESC`
-  ).all<{ category: string; n: number }>();
+/** Everything behind GET /api/facets. The MCP server runs the parts separately. */
+async function getFacets(db: D1Database) {
+  return {
+    categories: await getCategories(db),
+    providers: await getProviders(db),
+    authors: await getAuthors(db),
+    tags: await getTags(db),
+  };
+}
 
-  const provs = await env.DB.prepare(
-    `SELECT provider, COUNT(*) AS n FROM pictures
-     GROUP BY provider ORDER BY n DESC`
-  ).all<{ provider: string; n: number }>();
+export async function getCategories(
+  db: D1Database
+): Promise<{ category: string; n: number }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT COALESCE(category, '') AS name, COUNT(*) AS n
+       FROM pictures GROUP BY name ORDER BY n DESC`
+    )
+    .all<{ name: string; n: number }>();
+  return results.map((c) => ({ category: c.name, n: c.n }));
+}
 
-  const authors = await env.DB.prepare(
-    `SELECT user_screenname AS screenName, MAX(user_name) AS userName,
-            MAX(user_avatar_url) AS avatar, COUNT(*) AS n
-     FROM pictures
-     WHERE user_screenname IS NOT NULL AND user_screenname != ''
-     GROUP BY user_screenname ORDER BY n DESC`
-  ).all<{
-    screenName: string;
-    userName: string | null;
-    avatar: string | null;
-    n: number;
-  }>();
+export async function getProviders(
+  db: D1Database
+): Promise<{ provider: string; n: number }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT provider, COUNT(*) AS n FROM pictures
+       GROUP BY provider ORDER BY n DESC`
+    )
+    .all<{ provider: string; n: number }>();
+  return results.map((p) => ({ provider: p.provider, n: p.n }));
+}
 
-  // Aggregate tags across all labels.
-  const labels = await env.DB.prepare(
-    `SELECT label FROM pictures WHERE label IS NOT NULL AND label != ''`
-  ).all<{ label: string }>();
+export async function getAuthors(
+  db: D1Database
+): Promise<{ screenName: string; userName: string; avatar: string; n: number }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT user_screenname AS screenName, MAX(user_name) AS userName,
+              MAX(user_avatar_url) AS avatar, COUNT(*) AS n
+       FROM pictures
+       WHERE user_screenname IS NOT NULL AND user_screenname != ''
+       GROUP BY user_screenname ORDER BY n DESC`
+    )
+    .all<{
+      screenName: string;
+      userName: string | null;
+      avatar: string | null;
+      n: number;
+    }>();
+  return results.map((a) => ({
+    screenName: a.screenName,
+    userName: a.userName ?? "",
+    avatar: a.avatar ?? "",
+    n: a.n,
+  }));
+}
+
+/** Tag counts, aggregated in JS across the space-joined labels. */
+export async function getTags(db: D1Database): Promise<{ tag: string; n: number }[]> {
+  const { results } = await db
+    .prepare(`SELECT label FROM pictures WHERE label IS NOT NULL AND label != ''`)
+    .all<{ label: string }>();
   const tagCounts = new Map<string, number>();
-  for (const { label } of labels.results) {
+  for (const { label } of results) {
     for (const t of splitTags(label)) {
       tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
     }
   }
-  const tags = [...tagCounts.entries()]
+  return [...tagCounts.entries()]
     .map(([tag, n]) => ({ tag, n }))
     .sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag));
-
-  return json({
-    categories: cats.results.map((c) => ({ category: c.category, n: c.n })),
-    providers: provs.results.map((p) => ({ provider: p.provider, n: p.n })),
-    authors: authors.results.map((a) => ({
-      screenName: a.screenName,
-      userName: a.userName ?? "",
-      avatar: a.avatar ?? "",
-      n: a.n,
-    })),
-    tags,
-  });
 }
 
 /**

@@ -16,6 +16,9 @@
     "wrangler": "^4.59.1"
   },
   "dependencies": {
-    "@cloudflare/puppeteer": "^0.0.15"
+    "@cloudflare/puppeteer": "^0.0.15",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "aws4fetch": "^1.0.20",
+    "zod": "^4.6.7"
   }
 }

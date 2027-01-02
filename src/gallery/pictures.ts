@@ -402,13 +402,21 @@ export async function getProviders(
   return results.map((p) => ({ provider: p.provider, n: p.n }));
 }
 
+/**
+ * Authors with their post counts. People change their display name and avatar,
+ * so each is taken from the author's most recently saved post that has one (a
+ * plain MAX(user_name) would pick whichever sorts last as text): prefix the value
+ * with the zero-padded picture_id, take the MAX, and strip the prefix.
+ */
 export async function getAuthors(
   db: D1Database
 ): Promise<{ screenName: string; userName: string; avatar: string; n: number }[]> {
+  const latest = (col: string) =>
+    `substr(MAX(CASE WHEN ${col} != '' THEN printf('%019d', picture_id) || ${col} END), 20)`;
   const { results } = await db
     .prepare(
-      `SELECT user_screenname AS screenName, MAX(user_name) AS userName,
-              MAX(user_avatar_url) AS avatar, COUNT(*) AS n
+      `SELECT user_screenname AS screenName, ${latest("user_name")} AS userName,
+              ${latest("user_avatar_url")} AS avatar, COUNT(*) AS n
        FROM pictures
        WHERE user_screenname IS NOT NULL AND user_screenname != ''
        GROUP BY user_screenname ORDER BY n DESC`

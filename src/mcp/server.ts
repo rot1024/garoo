@@ -181,7 +181,7 @@ export function buildServer(env: Env, origin: string): McpServer {
     {
       title: "List categories, tags, authors or providers",
       description:
-        "List the categories, tags, authors or providers in the archive with their post counts, most used first.",
+        "List the categories, tags, authors or providers in the archive with their post counts, most used first. An author's displayName is the one on their most recently saved post; older posts may carry another.",
       annotations: READ_ONLY,
       inputSchema: z.object({
         kind: z.enum(["categories", "tags", "authors", "providers"]),
